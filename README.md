@@ -91,7 +91,7 @@ Run: `python scripts/evaluate.py --scenes 60 --configs "RRT-Connect" "RRT* (bidi
 ```bash
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev,viz]"
-pytest -q                                   # 20 tests, ~5 s
+pytest -q                                   # 20 tests, 5-15 s
 python scripts/evaluate.py --scenes 60      # benchmark -> results/
 python scripts/plot_results.py results/results.csv
 python scripts/make_gif.py --seeds 7 3 12   # -> media/demo.gif
