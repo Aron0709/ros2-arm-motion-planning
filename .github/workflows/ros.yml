@@ -36,6 +36,7 @@ jobs:
           colcon test --event-handlers console_cohesion+
           colcon test-result --verbose
       - name: Launch smoke test (CLI)
+        timeout-minutes: 5
         working-directory: ros2_ws
         run: |
           source /opt/ros/jazzy/setup.bash
@@ -56,4 +57,6 @@ jobs:
           wait $ECHO_PID
           head -20 traj.log
           grep -q "joint_names" traj.log
-          kill -INT $LAUNCH_PID; wait $LAUNCH_PID || true
+          # robot_state_publisher can hang on shutdown; never let teardown block the job
+          kill -INT $LAUNCH_PID || true
+          timeout 15 tail --pid=$LAUNCH_PID -f /dev/null || kill -9 $LAUNCH_PID || true
