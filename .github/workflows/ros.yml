@@ -41,7 +41,8 @@ jobs:
         run: |
           source /opt/ros/jazzy/setup.bash
           source install/setup.bash
-          ros2 launch arm_motion_planning planner.launch.py scene_seed:=7 &
+          # own process group + log file, so teardown can kill every node and nothing holds the step's stdout
+          setsid ros2 launch arm_motion_planning planner.launch.py scene_seed:=7 > launch.log 2>&1 &
           LAUNCH_PID=$!
           for i in $(seq 1 30); do
             ros2 service list | grep -q /planner_node/plan_scene_goal && break
@@ -58,5 +59,8 @@ jobs:
           head -20 traj.log
           grep -q "joint_names" traj.log
           # robot_state_publisher can hang on shutdown; never let teardown block the job
-          kill -INT $LAUNCH_PID || true
-          timeout 15 tail --pid=$LAUNCH_PID -f /dev/null || kill -9 $LAUNCH_PID || true
+          kill -INT -- -$LAUNCH_PID 2>/dev/null || true
+          sleep 5
+          kill -9 -- -$LAUNCH_PID 2>/dev/null || true
+          ros2 daemon stop || true
+          tail -20 launch.log
