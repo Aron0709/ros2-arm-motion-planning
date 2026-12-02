@@ -1,0 +1,53 @@
+name: ros2-jazzy
+on:
+  push:
+  pull_request:
+
+jobs:
+  colcon:
+    runs-on: ubuntu-latest
+    container: ros:jazzy
+    env:
+      PIP_BREAK_SYSTEM_PACKAGES: "1"
+      OMP_NUM_THREADS: "2"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install core library (+ mujoco wheel)
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends python3-pip
+          pip3 install .
+      - name: rosdep
+        run: |
+          rosdep update --rosdistro jazzy
+          rosdep install --from-paths ros2_ws/src --ignore-src -y --rosdistro jazzy
+      - name: colcon build
+        working-directory: ros2_ws
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          colcon build --event-handlers console_cohesion+
+      - name: colcon test
+        working-directory: ros2_ws
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          source install/setup.bash
+          colcon test --event-handlers console_cohesion+
+          colcon test-result --verbose
+      - name: Launch smoke test (CLI)
+        working-directory: ros2_ws
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          source install/setup.bash
+          ros2 launch arm_motion_planning planner.launch.py scene_seed:=7 &
+          LAUNCH_PID=$!
+          for i in $(seq 1 30); do
+            ros2 service list | grep -q /planner_node/plan_scene_goal && break
+            sleep 1
+          done
+          timeout 60 ros2 service call /planner_node/plan_scene_goal std_srvs/srv/Trigger | tee call.log
+          grep -q "success=True" call.log
+          timeout 20 ros2 topic echo --once /planned_trajectory trajectory_msgs/msg/JointTrajectory \
+            --qos-durability transient_local | head -20
+          kill -INT $LAUNCH_PID; wait $LAUNCH_PID || true

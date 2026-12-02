@@ -1,0 +1,20 @@
+# Plan a collision-free, time-parameterized joint trajectory to a joint goal.
+
+# Goal joint positions [rad], same order as the node's joint_names parameter.
+float64[] goal
+# Optional start [rad]. Empty -> the node's current (simulated) joint state.
+float64[] start
+# "rrt_connect" or "rrt_star". Empty -> node default.
+string planner
+# Planning time budget [s]. <= 0 -> node default.
+float64 timeout
+# If true, the node also "executes" the trajectory by streaming /joint_states.
+bool execute
+---
+bool success
+string message
+# Wall-clock planning time of the sampling-based planner [s].
+float64 planning_time
+# Joint-space length of the smoothed path [rad].
+float64 path_length
+trajectory_msgs/JointTrajectory trajectory

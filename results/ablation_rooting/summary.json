@@ -1,0 +1,58 @@
+{
+  "meta": {
+    "scenes": 60,
+    "timeout_s": 10.0,
+    "workers": 3,
+    "wall_time_s": 288.6834650039673,
+    "machine": "arm64 Darwin 24.4.0",
+    "python": "3.12.13",
+    "omp_num_threads": "2"
+  },
+  "summary": {
+    "RRT-Connect": {
+      "n": 60,
+      "success_rate": 1.0,
+      "time_median_s": 0.07082083355635405,
+      "time_p90_s": 0.34250179510563616,
+      "raw_length_median_rad": 13.118440102591041,
+      "smoothed_length_median_rad": 7.299501267667736,
+      "length_reduction_median_pct": 42.3396577066928,
+      "raw_ee_length_median_m": 3.527064451393751,
+      "smoothed_ee_length_median_m": 1.6558728751955116,
+      "min_clearance_min_m": 0.00946381099634322,
+      "min_clearance_median_m": 0.01034892288267511,
+      "duration_median_s": 4.500136520615927,
+      "smoothed_waypoints_median": 5.0
+    },
+    "RRT* (goal-rooted)": {
+      "n": 60,
+      "success_rate": 0.9166666666666666,
+      "time_median_s": 2.1196636660024524,
+      "time_p90_s": 3.608300733752549,
+      "raw_length_median_rad": 8.543865540964298,
+      "smoothed_length_median_rad": 6.904785794739906,
+      "length_reduction_median_pct": 14.521536734126428,
+      "raw_ee_length_median_m": 2.0401650658940946,
+      "smoothed_ee_length_median_m": 1.7084527101467797,
+      "min_clearance_min_m": 0.009241348914415554,
+      "min_clearance_median_m": 0.010124810690968336,
+      "duration_median_s": 4.452287083875605,
+      "smoothed_waypoints_median": 5.0
+    },
+    "RRT* (start-rooted)": {
+      "n": 60,
+      "success_rate": 0.13333333333333333,
+      "time_median_s": 4.9457244167570025,
+      "time_p90_s": 9.951327033666894,
+      "raw_length_median_rad": 8.148322803955702,
+      "smoothed_length_median_rad": 6.137099916128353,
+      "length_reduction_median_pct": 15.061796631112934,
+      "raw_ee_length_median_m": 1.8867516760085987,
+      "smoothed_ee_length_median_m": 1.580715484570143,
+      "min_clearance_min_m": 0.00894850789222088,
+      "min_clearance_median_m": 0.01017437675918546,
+      "duration_median_s": 4.011590725468734,
+      "smoothed_waypoints_median": 4.0
+    }
+  }
+}

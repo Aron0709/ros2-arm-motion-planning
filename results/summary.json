@@ -1,0 +1,51 @@
+{
+  "meta": {
+    "scenes": 60,
+    "first_seed": 0,
+    "configs": [
+      "RRT-Connect",
+      "RRT* (bidirectional)"
+    ],
+    "max_iterations": 10000,
+    "timeout_s": 60.0,
+    "workers": 3,
+    "wall_time_s": 345.8068971633911,
+    "machine": "arm64 Darwin 24.4.0",
+    "python": "3.12.13",
+    "omp_num_threads": "2"
+  },
+  "summary": {
+    "RRT-Connect": {
+      "n": 60,
+      "success_rate": 1.0,
+      "time_median_s": 0.3071080204099417,
+      "collision_checks_median": 2328.0,
+      "time_p90_s": 1.040567299863324,
+      "raw_length_median_rad": 13.118440102591041,
+      "smoothed_length_median_rad": 7.299501267667736,
+      "length_reduction_median_pct": 42.3396577066928,
+      "raw_ee_length_median_m": 3.527064451393751,
+      "smoothed_ee_length_median_m": 1.6558728751955116,
+      "min_clearance_min_m": 0.00946381099634322,
+      "min_clearance_median_m": 0.01034892288267511,
+      "duration_median_s": 4.500136520615927,
+      "smoothed_waypoints_median": 5.0
+    },
+    "RRT* (bidirectional)": {
+      "n": 60,
+      "success_rate": 1.0,
+      "time_median_s": 8.758845562348142,
+      "collision_checks_median": 101723.0,
+      "time_p90_s": 15.720821995520964,
+      "raw_length_median_rad": 8.795964957590117,
+      "smoothed_length_median_rad": 7.266473639958514,
+      "length_reduction_median_pct": 15.858840844400124,
+      "raw_ee_length_median_m": 2.0705961647746896,
+      "smoothed_ee_length_median_m": 1.6183973162518623,
+      "min_clearance_min_m": 0.009338214111088074,
+      "min_clearance_median_m": 0.010072864952082742,
+      "duration_median_s": 4.527258641615804,
+      "smoothed_waypoints_median": 5.0
+    }
+  }
+}

@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+scratch/
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/
+ros2_ws/.pydeps/
+.DS_Store

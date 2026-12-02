@@ -1,0 +1,9 @@
+planner_node:
+  ros__parameters:
+    scene_seed: 7          # random obstacle scene from arm_planner.random_scene(seed)
+    scene_file: ""         # optional JSON scene (Scene.to_json()); overrides scene_seed
+    planner: rrt_connect   # rrt_connect | rrt_star
+    timeout: 5.0           # default planning budget [s]
+    sample_dt: 0.02        # JointTrajectory point spacing [s]
+    publish_rate: 50.0     # /joint_states rate of the built-in fake controller [Hz]
+    frame_id: world
