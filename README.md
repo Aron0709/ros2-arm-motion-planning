@@ -81,6 +81,7 @@ Run: `python scripts/evaluate.py --scenes 60 --configs "RRT-Connect" "RRT* (bidi
    - `colcon test` cannot load `rclpy` on macOS, because SIP strips `DYLD_LIBRARY_PATH` when colcon runs the tests through `/bin/sh`. Locally I run the package's pytest suite directly in the sourced environment. CI (Linux) uses `colcon test`.
    - `robot_state_publisher` from the source build occasionally aborts (exit −6) inside rclcpp's SIGINT handling at shutdown. The launch test therefore asserts the exit code of *our* node only.
    - `ros2 launch` in a backgrounded non-interactive shell ignores SIGINT, which once left an orphaned node behind. The smoke script stops it with SIGTERM.
+   - zsh renices background jobs (`BG_NICE`). On a heavily loaded machine that starved the launched nodes, and service calls never returned. `scripts/ros_smoke.zsh` sets `NO_BG_NICE`.
 5. **GIF colours.** The first GIF was 4.4 MB. The trace overlays then disappeared after palette quantization because they cover too few pixels. The fix was a shared adaptive palette seeded with a swatch of the overlay colours, which brought the file to 1.4 MB with visible traces.
 
 ## How to run
@@ -160,8 +161,8 @@ Parameters live in `config/planner.yaml`: `scene_seed`, `scene_file` (JSON from 
 | Benchmark, plots, GIF | locally |
 | URDF ↔ MuJoCo FK equivalence | locally (pytest) |
 | `colcon build` of both ROS packages | locally, on a ROS 2 Jazzy **source build on macOS** |
-| ROS node tests (in-process service calls + `launch_testing` smoke test, 5 tests) | locally, by running pytest directly in the sourced environment (`colcon test` itself cannot load rclpy on macOS) |
-| `ros2 launch` + `ros2 service call` + `ros2 topic echo` | locally (see `scripts/ros_smoke.zsh`) |
+| ROS node tests (in-process service calls + `launch_testing` smoke test, 5 tests) | locally: 5/5 passed in 3 consecutive runs (about 8 s each), by running pytest directly in the sourced environment (`colcon test` itself cannot load rclpy on macOS). ⚠️ That was before the final core changes (bidirectional RRT\*, iteration budgets, edge-check refactor). The node code did not change afterwards, but my re-runs against the final core hung, while the machine's load average was above 200 and FastDDS was shared with other jobs, so they are **not re-confirmed**. CI will re-run them. |
+| `ros2 launch` + `ros2 service call` + `ros2 topic echo` | locally, once (same caveat). `plan_scene_goal` returned `success=True` with "solved: 289 points, 136.8 ms", the node logged "6 waypoints, 8.26 rad, duration 5.75 s", and `ros2 topic echo /planned_trajectory` printed the full `JointTrajectory` (6 named joints, positions/velocities/accelerations, `time_from_start`). In the same session a `plan_to_joint_goal` call with the *old single-tree* RRT\* timed out after 10 s, one of the failures behind the bidirectional rewrite. |
 | RViz config | **not run**: rviz2 is not in the local build. It ships for users who have it. |
 | GitHub Actions (`core.yml`, `ros.yml` in `ros:jazzy` with `colcon test`), Dockerfile | **written but not yet executed**: no Docker on the dev machine and the repo has not been pushed yet. The first push will run them. |
 

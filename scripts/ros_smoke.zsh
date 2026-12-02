@@ -2,6 +2,8 @@
 # Local end-to-end check of the ROS layer: launch, call both services, echo the trajectory.
 # Usage: zsh scripts/ros_smoke.zsh   (after colcon build; see README)
 REPO="${0:A:h:h}"
+# zsh renices background jobs by default (BG_NICE); on a loaded machine that starves the nodes
+setopt NO_BG_NICE
 source "$REPO/scripts/ros_env.zsh"
 export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-73}
 OUT="${OUT:-$REPO/scratch/ros_smoke}"; mkdir -p "$OUT"
