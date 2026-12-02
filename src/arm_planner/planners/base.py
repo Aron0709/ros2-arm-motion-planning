@@ -43,9 +43,9 @@ class Tree:
     """
 
     def __init__(self, root: NDArray[np.float64], capacity: int = 4096) -> None:
-        self.q = np.empty((capacity, root.shape[0]))
-        self.parent = np.full(capacity, -1, dtype=np.int64)
-        self.cost = np.zeros(capacity)
+        self.q: NDArray[np.float64] = np.empty((capacity, root.shape[0]))
+        self.parent: NDArray[np.int64] = np.full(capacity, -1, dtype=np.int64)
+        self.cost: NDArray[np.float64] = np.zeros(capacity)
         self.q[0] = root
         self.n = 1
 

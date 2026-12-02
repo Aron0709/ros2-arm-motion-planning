@@ -74,7 +74,7 @@ class Trajectory:
     ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
         """Arrays (times, q, qd, qdd) sampled every ``dt`` seconds, end time included."""
         n = max(int(np.ceil(self.duration / dt)), 1)
-        times = np.linspace(0.0, self.duration, n + 1)
+        times = np.linspace(0.0, self.duration, n + 1, dtype=np.float64)
         out = [self.sample(t) for t in times]
         return (
             times,

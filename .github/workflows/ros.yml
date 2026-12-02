@@ -46,8 +46,14 @@ jobs:
             ros2 service list | grep -q /planner_node/plan_scene_goal && break
             sleep 1
           done
+          # subscribe before triggering the plan so the trajectory can't be missed
+          timeout 60 ros2 topic echo --once /planned_trajectory trajectory_msgs/msg/JointTrajectory \
+            --qos-durability transient_local --qos-reliability reliable > traj.log &
+          ECHO_PID=$!
+          sleep 3
           timeout 60 ros2 service call /planner_node/plan_scene_goal std_srvs/srv/Trigger | tee call.log
           grep -q "success=True" call.log
-          timeout 20 ros2 topic echo --once /planned_trajectory trajectory_msgs/msg/JointTrajectory \
-            --qos-durability transient_local | head -20
+          wait $ECHO_PID
+          head -20 traj.log
+          grep -q "joint_names" traj.log
           kill -INT $LAUNCH_PID; wait $LAUNCH_PID || true
