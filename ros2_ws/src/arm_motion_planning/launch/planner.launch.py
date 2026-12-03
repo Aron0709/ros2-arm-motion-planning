@@ -19,6 +19,10 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("rviz", default_value="false", description="Start RViz2"),
         DeclareLaunchArgument("scene_seed", default_value="7"),
         DeclareLaunchArgument("planner", default_value="rrt_connect"),
+        DeclareLaunchArgument(
+            "hri_mode", default_value="none",
+            description="Human-aware execution: none | ssm | predictive (needs human_pose)",
+        ),
         Node(
             package="robot_state_publisher",
             executable="robot_state_publisher",
@@ -34,6 +38,7 @@ def generate_launch_description() -> LaunchDescription:
                 {
                     "scene_seed": LaunchConfiguration("scene_seed"),
                     "planner": LaunchConfiguration("planner"),
+                    "hri_mode": LaunchConfiguration("hri_mode"),
                 },
             ],
             output="screen",

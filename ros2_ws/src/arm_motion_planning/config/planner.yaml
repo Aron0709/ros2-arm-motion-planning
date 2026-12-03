@@ -7,3 +7,4 @@ planner_node:
     sample_dt: 0.02        # JointTrajectory point spacing [s]
     publish_rate: 50.0     # /joint_states rate of the built-in fake controller [Hz]
     frame_id: world
+    hri_mode: none         # none | ssm (ISO/TS 15066 stop-and-go) | predictive (SSM + replanning)

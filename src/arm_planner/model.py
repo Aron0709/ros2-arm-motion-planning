@@ -73,6 +73,36 @@ class ArmSpec:
 HOME = np.array([-np.pi / 2, -np.pi / 2, np.pi / 2, -np.pi / 2, -np.pi / 2, 0.0])
 
 
+def base_spec(*, visual: bool = False) -> mujoco.MjSpec:
+    """UR5e + floor as an editable ``MjSpec`` with the planning collision filters applied."""
+    spec = mujoco.MjSpec.from_file(str(model_dir() / "scene.xml"))
+    if not visual:
+        for g in [g for g in spec.geoms if g.contype == 0 and g.conaffinity == 0]:
+            spec.delete(g)
+        for mesh in list(spec.meshes):
+            spec.delete(mesh)
+    for g in spec.geoms:
+        if g.name == "floor":
+            g.contype = ENV_CONTYPE
+            g.conaffinity = ENV_CONAFFINITY
+    return spec
+
+
+def add_obstacles(spec: mujoco.MjSpec, scene: Scene, obstacle_margin: float = 0.01) -> None:
+    """Add the scene's boxes to ``spec`` as static obstacle geoms (robot-only collisions)."""
+    for i, box in enumerate(scene.obstacles):
+        g = spec.worldbody.add_geom()
+        g.name = f"{OBSTACLE_PREFIX}{i}"
+        g.type = mujoco.mjtGeom.mjGEOM_BOX
+        g.size = np.asarray(box.half_extents, dtype=float)
+        g.pos = np.asarray(box.center, dtype=float)
+        g.quat = np.array([np.cos(box.yaw / 2), 0.0, 0.0, np.sin(box.yaw / 2)])
+        g.contype = ENV_CONTYPE
+        g.conaffinity = ENV_CONAFFINITY
+        g.margin = obstacle_margin
+        g.rgba = np.array([0.85, 0.45, 0.2, 1.0])
+
+
 def build_model(
     scene: Scene | None = None,
     *,
@@ -89,26 +119,7 @@ def build_model(
             reported while the robot is closer than this, so every configuration
             the planner accepts keeps at least this much clearance.
     """
-    spec = mujoco.MjSpec.from_file(str(model_dir() / "scene.xml"))
-    if not visual:
-        for g in [g for g in spec.geoms if g.contype == 0 and g.conaffinity == 0]:
-            spec.delete(g)
-        for mesh in list(spec.meshes):
-            spec.delete(mesh)
-    for g in spec.geoms:
-        if g.name == "floor":
-            g.contype = ENV_CONTYPE
-            g.conaffinity = ENV_CONAFFINITY
+    spec = base_spec(visual=visual)
     if scene is not None:
-        for i, box in enumerate(scene.obstacles):
-            g = spec.worldbody.add_geom()
-            g.name = f"{OBSTACLE_PREFIX}{i}"
-            g.type = mujoco.mjtGeom.mjGEOM_BOX
-            g.size = np.asarray(box.half_extents, dtype=float)
-            g.pos = np.asarray(box.center, dtype=float)
-            g.quat = np.array([np.cos(box.yaw / 2), 0.0, 0.0, np.sin(box.yaw / 2)])
-            g.contype = ENV_CONTYPE
-            g.conaffinity = ENV_CONAFFINITY
-            g.margin = obstacle_margin
-            g.rgba = np.array([0.85, 0.45, 0.2, 1.0])
+        add_obstacles(spec, scene, obstacle_margin)
     return spec.compile()

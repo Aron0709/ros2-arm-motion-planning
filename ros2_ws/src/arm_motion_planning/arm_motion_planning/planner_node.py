@@ -8,6 +8,13 @@ Publishers
   joint_states        (sensor_msgs/JointState)            built-in fake controller
   obstacles           (visualization_msgs/MarkerArray)    latched
   planned_path        (visualization_msgs/Marker)         end-effector trace
+  ~/ssm_scale         (std_msgs/Float64)                  SSM speed scale (hri_mode != none)
+Subscriptions
+  human_pose          (geometry_msgs/PointStamped)        tracked human (hri_mode != none)
+
+Parameter ``hri_mode`` selects how executed trajectories react to a human:
+``none`` (ignore), ``ssm`` (ISO/TS 15066 speed & separation monitoring,
+stop-and-go) or ``predictive`` (SSM + prediction-aware replanning).
 """
 
 from __future__ import annotations
@@ -22,8 +29,10 @@ import rclpy
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
+from geometry_msgs.msg import PointStamped
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from sensor_msgs.msg import JointState
+from std_msgs.msg import Float64
 from std_srvs.srv import Trigger
 from trajectory_msgs.msg import JointTrajectory
 from visualization_msgs.msg import Marker, MarkerArray
@@ -31,7 +40,10 @@ from visualization_msgs.msg import Marker, MarkerArray
 from arm_motion_planning.conversions import path_marker, scene_to_markers, trajectory_to_msg
 from arm_motion_planning_interfaces.srv import PlanToJointGoal
 from arm_planner import JOINT_NAMES, PlanningPipeline, Scene, Trajectory, random_scene
+from arm_planner.hri import HUMAN_Z, MODES, HRIConfig, HRIController, HRIWorld
 from arm_planner.pipeline import densify
+
+HRI_MODES = ("none", *MODES)
 
 
 class PlannerNode(Node):
@@ -44,7 +56,11 @@ class PlannerNode(Node):
         self.declare_parameter("sample_dt", 0.02)
         self.declare_parameter("publish_rate", 50.0)
         self.declare_parameter("frame_id", "world")
+        self.declare_parameter("hri_mode", "none")
 
+        self.hri_mode = str(self.get_parameter("hri_mode").value)
+        if self.hri_mode not in HRI_MODES:
+            raise ValueError(f"hri_mode must be one of {HRI_MODES}, got {self.hri_mode!r}")
         scene_file = self.get_parameter("scene_file").value
         if scene_file:
             self.scene = Scene.from_dict(json.loads(Path(scene_file).read_text()))
@@ -75,12 +91,23 @@ class PlannerNode(Node):
         self.create_service(Trigger, "~/plan_scene_goal", self._on_plan_scene_goal,
                             callback_group=srv_group)
         rate = float(self.get_parameter("publish_rate").value)
+
+        # human-aware execution (SSM / prediction-aware replanning)
+        self.hri: HRIController | None = None
+        self._last_tick = time.monotonic()
+        if self.hri_mode != "none":
+            cfg = HRIConfig(mode=self.hri_mode, dt=1.0 / rate, simulate_latency=False)
+            world = HRIWorld(int(round(cfg.horizon / cfg.pred_step)) + 1, scene=self.scene)
+            self.hri = HRIController(cfg, world, self.scene.start)
+            self.scale_pub = self.create_publisher(Float64, "~/ssm_scale", 10)
+            self.create_subscription(PointStamped, "human_pose", self._on_human, 10,
+                                     callback_group=MutuallyExclusiveCallbackGroup())
         self.create_timer(1.0 / rate, self._tick, callback_group=MutuallyExclusiveCallbackGroup())
 
         self.obs_pub.publish(scene_to_markers(self.scene, self.frame_id))
         self.get_logger().info(
             f"scene with {len(self.scene.obstacles)} obstacles loaded; "
-            f"default planner={self.default_planner}"
+            f"default planner={self.default_planner}, hri_mode={self.hri_mode}"
         )
 
     # ------------------------------------------------------------------ planning
@@ -120,7 +147,16 @@ class PlannerNode(Node):
             self.get_logger().warn(f"planning failed: {res.message}")
             return resp
         resp.path_length = float(res.smoothed_length)
-        resp.trajectory = trajectory_to_msg(res.trajectory, JOINT_NAMES, self.sample_dt)
+        traj = res.trajectory
+        if execute and self.hri is not None:
+            # predictive mode may swap in a path around the predicted human occupancy
+            with self._lock:
+                self.hri.q = np.asarray(start, float).copy()
+                self.hri.stop()
+                traj = self.hri.start(traj, np.asarray(goal, float), time.monotonic())
+            if traj is not res.trajectory:
+                resp.message += " (prediction-aware detour)"
+        resp.trajectory = trajectory_to_msg(traj, JOINT_NAMES, self.sample_dt)
         resp.trajectory.header.stamp = self.get_clock().now().to_msg()
         resp.trajectory.header.frame_id = self.frame_id
         self.traj_pub.publish(resp.trajectory)
@@ -130,7 +166,7 @@ class PlannerNode(Node):
             f"planned in {res.raw.planning_time * 1e3:.1f} ms: {len(res.smoothed_path)} waypoints, "
             f"{res.smoothed_length:.2f} rad, duration {res.trajectory.duration:.2f} s"
         )
-        if execute:
+        if execute and self.hri is None:
             with self._lock:
                 self._active = res.trajectory
                 self._active_t0 = time.monotonic()
@@ -148,14 +184,41 @@ class PlannerNode(Node):
         return resp
 
     # ------------------------------------------------------------ fake control
-    def _tick(self) -> None:
+    def _on_human(self, msg: PointStamped) -> None:
+        assert self.hri is not None
+        p = np.array([msg.point.x, msg.point.y, HUMAN_Z], dtype=np.float64)
         with self._lock:
-            if self._active is not None:
+            self.hri.observe_human(p, time.monotonic())
+
+    def _tick(self) -> None:
+        now = time.monotonic()
+        dt = min(max(now - self._last_tick, 0.0), 0.2)
+        self._last_tick = now
+        replanned = None
+        with self._lock:
+            if self.hri is not None:
+                if self.hri.busy:
+                    self.hri.step(now, dt)
+                    self.hri.advance(dt)
+                    if self.hri.switched and self.hri.traj is not None:
+                        self.hri.switched = False
+                        replanned = self.hri.traj
+                self._q = self.hri.q.copy()
+                scale = self.hri.scale
+            elif self._active is not None:
                 t = time.monotonic() - self._active_t0
                 self._q, _, _ = self._active.sample(t)
                 if t >= self._active.duration:
                     self._active = None
             q = self._q.copy()
+        if self.hri is not None:
+            self.scale_pub.publish(Float64(data=float(scale)))
+            if replanned is not None:
+                msg = trajectory_to_msg(replanned, JOINT_NAMES, self.sample_dt)
+                msg.header.stamp = self.get_clock().now().to_msg()
+                msg.header.frame_id = self.frame_id
+                self.traj_pub.publish(msg)
+                self.get_logger().info(f"replanned around the human: {replanned.duration:.2f} s")
         msg = JointState()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.name = list(JOINT_NAMES)
