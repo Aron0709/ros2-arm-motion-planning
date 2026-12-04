@@ -14,7 +14,11 @@ Subscriptions
 
 Parameter ``hri_mode`` selects how executed trajectories react to a human:
 ``none`` (ignore), ``ssm`` (ISO/TS 15066 speed & separation monitoring,
-stop-and-go) or ``predictive`` (SSM + prediction-aware replanning).
+stop-and-go), ``predictive`` (SSM + prediction-aware replanning) or ``proactive``
+(SSM + intention-aware prediction, anticipatory speed scaling and gain-gated
+replanning). ``hri_predictor`` overrides the motion model ("" = mode default:
+cv_brake for predictive, intent for proactive; or static | cv | cv_brake | intent |
+learned). ``hri_speed_scaling`` (proactive only) turns on anticipatory speed scaling.
 """
 
 from __future__ import annotations
@@ -40,7 +44,8 @@ from visualization_msgs.msg import Marker, MarkerArray
 from arm_motion_planning.conversions import path_marker, scene_to_markers, trajectory_to_msg
 from arm_motion_planning_interfaces.srv import PlanToJointGoal
 from arm_planner import JOINT_NAMES, PlanningPipeline, Scene, Trajectory, random_scene
-from arm_planner.hri import HUMAN_Z, MODES, HRIConfig, HRIController, HRIWorld
+from arm_planner.hri import (HUMAN_Z, MODES, PREDICTORS, SPEED_SCALING_CAPS, HRIConfig,
+                             HRIController, HRIWorld)
 from arm_planner.pipeline import densify
 
 HRI_MODES = ("none", *MODES)
@@ -57,10 +62,19 @@ class PlannerNode(Node):
         self.declare_parameter("publish_rate", 50.0)
         self.declare_parameter("frame_id", "world")
         self.declare_parameter("hri_mode", "none")
+        self.declare_parameter("hri_predictor", "")
+        self.declare_parameter("hri_speed_scaling", False)
 
         self.hri_mode = str(self.get_parameter("hri_mode").value)
         if self.hri_mode not in HRI_MODES:
             raise ValueError(f"hri_mode must be one of {HRI_MODES}, got {self.hri_mode!r}")
+        self.hri_predictor = str(self.get_parameter("hri_predictor").value or "")
+        if self.hri_predictor == "auto":  # launch-file default: mode default
+            self.hri_predictor = ""
+        if self.hri_predictor and self.hri_predictor not in PREDICTORS:
+            raise ValueError(
+                f"hri_predictor must be '' or one of {PREDICTORS}, got {self.hri_predictor!r}"
+            )
         scene_file = self.get_parameter("scene_file").value
         if scene_file:
             self.scene = Scene.from_dict(json.loads(Path(scene_file).read_text()))
@@ -96,7 +110,9 @@ class PlannerNode(Node):
         self.hri: HRIController | None = None
         self._last_tick = time.monotonic()
         if self.hri_mode != "none":
-            cfg = HRIConfig(mode=self.hri_mode, dt=1.0 / rate, simulate_latency=False)
+            caps = SPEED_SCALING_CAPS if self.get_parameter("hri_speed_scaling").value else (1.0,)
+            cfg = HRIConfig(mode=self.hri_mode, dt=1.0 / rate, simulate_latency=False,
+                            predictor=self.hri_predictor, speed_caps=caps)
             world = HRIWorld(int(round(cfg.horizon / cfg.pred_step)) + 1, scene=self.scene)
             self.hri = HRIController(cfg, world, self.scene.start)
             self.scale_pub = self.create_publisher(Float64, "~/ssm_scale", 10)
@@ -108,6 +124,7 @@ class PlannerNode(Node):
         self.get_logger().info(
             f"scene with {len(self.scene.obstacles)} obstacles loaded; "
             f"default planner={self.default_planner}, hri_mode={self.hri_mode}"
+            + (f", hri_predictor={self.hri_predictor}" if self.hri_predictor else "")
         )
 
     # ------------------------------------------------------------------ planning

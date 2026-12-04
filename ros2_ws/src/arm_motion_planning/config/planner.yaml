@@ -8,3 +8,6 @@ planner_node:
     publish_rate: 50.0     # /joint_states rate of the built-in fake controller [Hz]
     frame_id: world
     hri_mode: none         # none | ssm (ISO/TS 15066 stop-and-go) | predictive (SSM + replanning)
+                           # | proactive (SSM + intent prediction + speed scaling + gated replanning)
+    hri_predictor: ""      # "" = mode default | static | cv | cv_brake | intent | learned
+    hri_speed_scaling: false  # proactive: anticipatory speed scaling (slow down early)

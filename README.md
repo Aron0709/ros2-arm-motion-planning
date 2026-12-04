@@ -87,11 +87,13 @@ Run: `python scripts/evaluate.py --scenes 60 --configs "RRT-Connect" "RRT* (bidi
 
 ## Edge case: a human walks into the workspace
 
+Two rounds of work. Round 1 (below the round-2 summary) built the safety layer and a first prediction-aware planner. Round 2 tried to make the planner less conservative and tested it on harder scenarios with held-out seeds. **Short version of round 2:** the new `proactive` mode cut the episodes where the human-aware arm is *slower* than plain SSM from 62/300 to 21/300 on the shuttle task, with 0 SSM violations, but its mean cycle-time gain (−1.4 %) is no larger than the round-1 planner's on the same held-out episodes (−1.3 %). On a heavily loaded laptop, measured planning latency is charged to the cycle time. With planning treated as instantaneous (half the seeds), the proactive mode reaches −2.05 % and is slower than SSM in only 4 of 150 pairs. The intended big win, reordering subtasks around a person, did not materialise on the station task (±0 %). Details and the reasons are in [Round 2](#round-2-better-prediction-a-less-conservative-decision-layer-harder-scenarios).
+
 ![SSM stop-and-go (left) vs prediction-aware replanning (right)](media/hri_ssm_vs_predictive.gif)
 
 *Same task, same scripted person (`approach` scenario, seed 0), played at 1.5× speed. Left: the arm follows its nominal path and the ISO/TS 15066 speed & separation monitor holds it in a protective stop for 6.6 s while the person works at the bench (the capsule turns red). Right: the same SSM layer, plus a planner that predicts the person and switches to a retract–swing–extend path around them. It finishes in 20.5 s instead of 25.4 s with no protective stop. Green dots: flange trail. Blue ghosts: predicted occupancy.*
 
-### Problem
+### Round 1: problem
 
 The arm shuttles between a pick pose and a place pose (4 round trips, 0.4 s at each pose). A person walks into the cell while it works. The person is a vertical capsule (r = 0.2 m, 1.6 m tall) driven as a MuJoCo mocap body. Safety follows **speed & separation monitoring (SSM, ISO/TS 15066 §5.5.4)**: every robot collision geom must stay at least the protective separation distance from the person,
 
@@ -106,7 +108,7 @@ Three scripted scenarios, 50 seeds each, the identical walk for both controllers
 
 A bench edge keeps the person at least 0.85 m from the base axis. Walks that would cut through the robot are routed around it.
 
-### Approach (`src/arm_planner/hri.py`)
+### Round 1: approach (`src/arm_planner/hri.py`)
 
 - **Baseline, `ssm`:** follow the human-agnostic path (a straight joint-space move) and let the SSM layer slow and stop the arm. This is the classic reactive stop-and-go.
 - **New, `predictive`:** the same SSM layer stays in place as the safety layer and runs on every control step. On top of it, `HRIController` does the following (in the spirit of Tonola et al., RO-MAN 2021, and arXiv 2503.07192):
@@ -117,9 +119,9 @@ A bench edge keeps the person at least 0.85 m from the base axis. Walks that wou
 
 Both modes are checked independently on every step against **ground truth**: the true human velocity and the commanded robot velocity.
 
-### Results
+### Round 1: results
 
-Run: `python scripts/evaluate_hri.py --seeds 50` (150 paired episodes per mode). Raw data is in [`results/hri/results.csv`](results/hri/results.csv) and [`results/hri/summary.json`](results/hri/summary.json). Without any interference the task takes 17.92 s.
+Run: `python scripts/evaluate_hri.py --legacy --seeds 50 --first-seed 0 --out results/hri` (150 paired episodes per mode; at the time the script had no flags beyond `--seeds`). Raw data is in [`results/hri/results.csv`](results/hri/results.csv) and [`results/hri/summary.json`](results/hri/summary.json). Without any interference the task takes 17.92 s.
 
 | all 150 episodes | SSM stop-and-go | prediction-aware + SSM |
 |---|---:|---:|
@@ -147,7 +149,7 @@ Run: `python scripts/evaluate_hri.py --seeds 50` (150 paired episodes per mode).
 - **Tuning disclosure.** The decision thresholds were tuned on seeds 0–19. On the held-out seeds 20–49 the picture is the same: stop time 1.01 → 0.35 s, cycle time 19.43 → 19.16 s, 14 faster vs 20 slower pairs. Planning time includes the score simulations and was measured on the shared laptop (other jobs running).
 - **Predictor ablation** ([`results/hri/ablation_cv_predictor/`](results/hri/ablation_cv_predictor/), `--predictor cv`). Plain constant velocity gives 19.21 s mean cycle time vs 19.12 s braking-aware, and 31 vs 26 slower pairs. Its main failure is the `wander` scenario, where it ends up *slower* than the baseline on average (+0.12 s).
 
-### What failed and how I fixed it
+### Round 1: what failed and how I fixed it
 
 1. **Replanning on any predicted conflict made the arm slower.** My first predictive controller replanned whenever the current path intersected the inflated predicted occupancy. Each switch costs a controlled stop, so it lost to plain SSM in most episodes (e.g. approach seed 0: 21.9 s vs 19.1 s). The fix was to **score paths by simulating the SSM layer against the prediction** and to replan only when the predicted delay exceeds 0.15 s and a candidate is predicted to save ≥ 0.4 s.
 2. **Inflating the occupancy by the full `S_p` blocked the whole cell.** With `v_h (T_r + T_s)` added to the capsules *and* the capsules swept along the predicted walk, a walking person blocked every configuration and every replan failed. The sweep already covers the person's own motion, so the inflation is now only `C + Z` + 0.1 m. In addition, when the arm is already inside the inflation (stopped next to the person), the inflation shrinks just enough to let the planner leave.
@@ -157,29 +159,133 @@ Run: `python scripts/evaluate_hri.py --seeds 50` (150 paired episodes per mode).
 6. **A person "beyond range" stopped the arm forever.** `mj_geomDistance` returns `distmax` with zeroed witness points when the geoms are farther apart than the query range. The zero direction vector was treated like penetration (scale 0), so in ROS, with no person published, the arm would never move. A controller test caught it. Distances at the query range now mean "unconstrained".
 7. **The ROS launch smoke test hung after my new node tests.** A test that expects `hri_mode` validation to raise left a half-constructed `planner_node` alive with its services registered. The launch test's service call was then answered by that zombie, which never replies. The parameter is now validated before any service is created, and the test asserts that no service is left behind.
 
+### Round 2: better prediction, a less conservative decision layer, harder scenarios
+
+![SSM stop-and-go (left) vs the round-2 proactive mode (right)](media/hri_round2_ssm_vs_proactive.gif)
+
+*`shared_bench` scenario, held-out seed 96, shuttle task, 1.5× speed. A worker keeps coming back to a bench in the arm's sweep and fetches parts from a rack in between. Left: plain SSM, 4 protective stops (5.2 s) and 25.1 s. Right: the proactive mode infers from the walking direction that the worker is heading for the bench, predicts them stopping there (blue ghosts) and swings round them once, which saves 2.1 s (23.1 s, 1.5 s of stops). Because measured planning time is charged to the cycle, this re-run differs from the benchmark row for the same seed (21.5 s).*
+
+**Goal of this round:** a clearly larger cycle-time gain than round 1's −1.6 %, still with 0 SSM violations, and fewer episodes in which the human-aware arm is slower than plain SSM. Following Tonola et al. (RO-MAN 2021) and arXiv 2503.07192, I worked on three fronts.
+
+#### What I built
+
+1. **Better human-motion prediction** (`src/arm_planner/human_prediction.py`, selectable per mode with `HRIConfig.predictor` or the ROS parameter `hri_predictor`):
+   - `intent`, goal-directed and intention-aware. The cell now has a map of two shared benches in the arm's sweep, two supply racks and three doors. From the walking direction over the last 0.6 s the predictor infers which mapped place the person is heading to: the nearest goal that lies on the walking line, with a lateral tolerance and an angle test. It then predicts that the person walks there and decelerates to a stop, using a 0.5 s stopping gait. A person heading towards the robot with no mapped goal ahead is predicted to stop at the bench edge. Otherwise it falls back to the braking-aware constant-velocity model `cv_brake`.
+   - `learned`, a ridge regression from the last 1 s of motion to the next 1 s of displacements. It works in the polar frame of the cell (radial/tangential to the robot), plus range features. It is trained only on scripted walks with **seeds 1000–1299** (`scripts/train_predictor.py`, 45×20 weights shipped in `data/ridge_predictor.npz`). All evaluation uses seeds < 100.
+2. **A less conservative decision layer**, the new mode `proactive` (`HRIController`). It keeps the same SSM safety layer and adds:
+   - **Gain-gated replanning.** As in round 1, a candidate path must be predicted to finish ≥ 0.4 s sooner, with the brake-and-switch cost included. New: it must *also* be faster under a second, independent motion model (`check_predictor`, default `cv_brake`). If the two models disagree, the arm keeps its path.
+   - **Anticipatory speed scaling** (trajectory scaling in the spirit of Tonola/Pupa). Every 0.1 s the SSM simulation is rerun with the path speed capped at 1.0 / 0.7 / 0.45 / 0.25 for the next second, and the best cap is applied. The arm slows down early instead of driving into a stop, with no path switch. This is implemented and tested, but **off by default** because it did not pay off (ablation below).
+   - **Dynamic task order** (`choose_next`). In a free-order task the next subtask is chosen by predicted finish time under SSM against the predicted people, plus the human-free cost of the rest of the task (exact dynamic programming), plus the predicted delay of *leaving* that station afterwards. It deviates from the default order only for a predicted gain of ≥ 0.2 s.
+3. **A new task and three new scenarios.** The **`stations`** task has four work stations across the front of the cell. Each needs two operations (1 s of work each) in any order, and the same station is never visited twice in a row. The baseline follows the human-free optimal order, found by DP, so reordering can only gain from the people. The new scenarios run on the cell map:
+   - **`shared_bench`:** a worker does 3–4 work sessions of 2–5 s at a bench in the sweep and fetches parts from a rack in between.
+   - **`two_humans`:** that worker (2 visits) plus a second person crossing the cell twice. The world, SSM check, tracker and occupancy all handle several people.
+   - **`hesitant`:** a person who stops unpredictably mid-walk, 1–2 times per leg for 0.5–2.5 s, and in 30 % of the stops steps back first. None of these stops is at a mapped place.
+
+   The original three scenarios are unchanged; a test checks this.
+
+#### Prediction accuracy (open loop, held-out seeds 50–99)
+
+Run: `python scripts/evaluate_prediction.py --leave-one-out` writes [`results/hri/prediction/summary.json`](results/hri/prediction/summary.json). Every 0.1 s while a person is within 3 m, each predictor forecasts 0.5 s and 1.0 s ahead (71 428 forecasts per horizon). The table gives the mean position error in cm at 0.5 s / 1.0 s.
+
+| scenario | `cv` | `cv_brake` (round 1) | `intent` | `learned` |
+|---|---:|---:|---:|---:|
+| crossing | 5.2 / 20.0 | **4.3 / 17.6** | 5.1 / 20.1 | 4.6 / 17.9 |
+| approach | 4.8 / 18.2 | 4.1 / 16.0 | 4.1 / 14.2 | **3.8 / 14.0** |
+| wander | 7.4 / 25.8 | 6.3 / 22.8 | 7.0 / 24.3 | **5.7 / 21.5** |
+| shared_bench | 7.7 / 27.5 | 6.6 / 24.6 | 6.3 / 20.5 | **5.4 / 20.2** |
+| two_humans | 5.8 / 21.3 | 4.9 / 19.0 | **4.7 / 16.4** | 4.8 / 18.1 |
+| hesitant | 8.4 / 27.9 | 7.1 / 24.7 | 7.5 / **23.5** | **6.4** / 23.6 |
+| **all** | 6.7 / 23.9 | 5.7 / 21.2 | 5.9 / 20.0 | **5.2 / 19.6** |
+
+- **At 1.0 s, `intent` cuts the error by 11–17 %** where people go to mapped places (`approach`, `shared_bench`, `two_humans`). It is worse than `cv_brake` where they don't (`crossing` +14 %, `wander` +7 %), because someone walking along the bench line looks like someone walking *to* the bench.
+- **`learned` has the lowest mean error and a much lower p90 at 1.0 s** (45 cm vs 62 cm for `cv_brake` and `intent`). It is also *worse than `cv_brake` by more than 5 cm in 38 % of the forecasts*. It hedges: it predicts partial slowing for everyone, which is wrong for people who keep walking. Retrained without a scenario and tested on it (leave-one-scenario-out), its 1.0 s error rises by 0–5 cm (e.g. `crossing` 17.9 → 23.2 cm, `two_humans` 18.1 → 19.9 cm). It does not generalise beyond the walking patterns it has seen.
+
+#### Closed-loop results (held-out seeds 50–99)
+
+Run: `python scripts/evaluate_hri.py --seeds 50 --first-seed 50 --workers 3` writes [`results/hri/round2/`](results/hri/round2/). That is 2 tasks × 6 scenarios × 50 seeds × 3 modes = 1 800 episodes. Every mode sees the identical walks. Seeds 50–99 were never used during development. All tuning (and every failed idea below) used seeds 0–19. Without people, the shuttle takes 17.92 s and the station task 17.78 s.
+
+**Shuttle task** (A ↔ B, fixed order). Each cell gives the mean cycle time in s and its paired change vs SSM. The proactive column adds the bootstrap 95 % CI of the paired difference in s. "f/e/s" is the number of paired episodes that were faster / equal / slower than SSM, and *p* is the exact sign test of the proactive mode.
+
+| scenario | SSM | predictive (round 1) | proactive (round 2) | f/e/s predictive | f/e/s proactive | *p* proactive | stop time per episode SSM / pred. / proact. |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| crossing | 18.49 | 18.50 (+0.0 %) | 18.49 (−0.0 %) [−0.00, +0.00] | 1/48/1 | 1/49/0 | 1 | 0.33 / 0.29 / 0.32 s |
+| approach | 19.91 | 19.19 (−3.6 %) | 18.99 (−4.6 %) [−1.47, −0.44] | 10/24/**16** | 10/40/**0** | 0.002 | 1.49 / 0.12 / 0.17 s |
+| wander | 19.47 | 19.68 (+1.1 %) | 19.60 (+0.7 %) [−0.01, +0.31] | 8/27/15 | 6/37/7 | 1 | 0.90 / 0.67 / 0.74 s |
+| shared_bench | 22.22 | 21.65 (−2.6 %) | 21.64 (−2.6 %) [−1.01, −0.13] | 25/16/9 | 20/25/5 | 0.004 | 2.58 / 1.27 / 1.37 s |
+| two_humans | 21.17 | 20.66 (−2.4 %) | 20.83 (−1.6 %) [−0.61, −0.13] | 20/25/5 | 16/30/4 | 0.012 | 1.88 / 0.73 / 0.92 s |
+| hesitant | 19.68 | 19.70 (+0.1 %) | 19.63 (−0.2 %) [−0.15, +0.06] | 12/22/16 | 10/35/5 | 0.30 | 0.90 / 0.50 / 0.53 s |
+| **all 300** | 20.16 | 19.90 (−1.3 %) | 19.86 (−1.4 %) [−0.43, −0.17] | 76/162/**62** | 63/216/**21** | < 0.001 | 1.34 / 0.60 / 0.67 s |
+
+**Station task** (free order). The table has the same columns. The proactive mode reorders in 0.10 subtasks per episode on average.
+
+| scenario | SSM | predictive | proactive | f/e/s predictive | f/e/s proactive | *p* proactive | stop time per episode |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| crossing | 18.11 | 18.11 (+0.0 %) | 18.16 (+0.3 %) [+0.00, +0.13] | 0/50/0 | 0/47/3 | 0.25 | 0.21 / 0.21 / 0.20 s |
+| approach | 18.79 | 18.76 (−0.2 %) | 18.59 (−1.1 %) [−0.44, −0.03] | 1/49/0 | 5/43/2 | 0.45 | 0.76 / 0.73 / 0.52 s |
+| wander | 18.57 | 18.67 (+0.5 %) | 18.58 (+0.1 %) [−0.04, +0.06] | 3/42/5 | 4/44/2 | 0.69 | 0.55 / 0.46 / 0.44 s |
+| shared_bench | 19.51 | 19.54 (+0.1 %) | 19.61 (+0.5 %) [−0.10, +0.29] | 1/47/2 | 1/44/5 | 0.22 | 1.33 / 1.32 / 1.24 s |
+| two_humans | 19.20 | 19.23 (+0.2 %) | 19.18 (−0.1 %) [−0.15, +0.09] | 1/48/1 | 2/45/3 | 1 | 1.13 / 1.08 / 1.02 s |
+| hesitant | 18.75 | 18.77 (+0.1 %) | 18.83 (+0.4 %) [−0.04, +0.24] | 0/48/2 | 2/43/5 | 0.45 | 0.65 / 0.65 / 0.60 s |
+| **all 300** | 18.82 | 18.85 (+0.1 %) | 18.82 (+0.0 %) [−0.06, +0.06] | 6/284/10 | 14/266/20 | 0.39 | 0.77 / 0.74 / 0.67 s |
+
+**Reading the results honestly:**
+- **Safety holds everywhere.** Across all 1 800 episodes the independent ground-truth check (true human velocities, commanded robot velocity) found **0 SSM violations**, two-person episodes included. The minimum separation while moving was 0.200 m, which is `C + Z`.
+- **The cycle-time target was not reached.** On the shuttle task the proactive mode is 1.4 % faster than SSM (−0.29 s, CI −0.43 to −0.17 s). The round-1 planner reaches −1.3 % on the same held-out episodes, and the paired proactive−predictive difference is −0.03 s with CI −0.13 to +0.06, so the two are not distinguishable. The gain sits where a person lingers in the arm's sweep: `approach` −4.6 %, `shared_bench` −2.6 %, `two_humans` −1.6 %. Walking-past scenarios (`crossing`, `wander`, `hesitant`) gain nothing.
+- **What improved is reliability.** On the shuttle task the proactive arm was slower than SSM in **21 of 300** pairs, against **62** for the round-1 planner, and slower by more than 0.5 s in 12 vs 37. In `approach` it was never slower (0/50 vs 16/50). The ablation below shows where this comes from. A path switch now needs both the intention-aware model and constant velocity to agree that it pays off, which filters out the switches that did not.
+- **Dynamic task order did not help** (station task ±0.0 %). A person at a mid-sweep bench splits the row of stations, so every remaining order has to pass them. It reordered only 0.10 times per episode. The station task also suffers less from people than the shuttle (+1.0 s over human-free vs +2.2 s), because the arm spends more of its time working at rest.
+- **Machine load.** This run happened with load averages of 40–60 from other jobs on the 8-core laptop. The measured planning time per replanning decision, which is charged to the cycle time, was 261 ms mean for the predictive and 297 ms for the proactive mode, against 47 ms in round 1. To separate the method from the machine, I reran seeds 50–74 of the shuttle task with planning treated as instantaneous (`--set simulate_latency=false`, [`results/hri/round2_ablations/no_latency/`](results/hri/round2_ablations/no_latency/)). There the predictive mode reaches **−1.97 %** (26/150 slower) and the proactive mode **−2.05 %** (**4/150 slower**). With latency charged, the same 150 episodes give −1.5 % and −1.4 %. So under realistic, fast planning, both modes do beat round 1's −1.6 %. The gap between them stays small, but the proactive mode is almost never worse than plain SSM.
+
+#### Ablations (shuttle task, held-out seeds)
+
+Each variant changes one thing in the proactive mode and is compared pairwise with the same SSM episodes (shuttle task, seeds 50–99, 300 pairs, latency charged). Raw data is in [`results/hri/round2_ablations/`](results/hri/round2_ablations/).
+
+| variant | mean vs SSM | slower pairs (> 0.5 s) | stop time / episode | approach | shared_bench | two_humans |
+|---|---:|---:|---:|---:|---:|---:|
+| proactive (default: `intent`, check model, no speed scaling) | −1.45 % | 21 (12) | 0.67 s | −4.6 % | −2.6 % | −1.6 % |
+| + anticipatory speed scaling | −1.05 % | 70 (21) | 0.62 s | −4.4 % | −2.4 % | −0.7 % |
+| predictor `learned` instead of `intent` | +0.08 % | 59 (39) | 0.77 s | −2.4 % | +0.1 % | +0.4 % |
+| predictor `cv_brake` instead of `intent` | −1.28 % | 61 (37) | 0.60 s | −3.6 % | −2.5 % | −2.2 % |
+| *round-1 `predictive` (for reference)* | −1.29 % | 62 (37) | 0.60 s | −3.6 % | −2.6 % | −2.4 % |
+
+- **Speed scaling** lowers stop time a little (0.62 vs 0.67 s) but costs cycle time, and it more than triples the slower pairs. Slowing early only pays off if the person leaves just in time, and otherwise the crawl costs as much as the stop.
+- **The learned predictor erases the gain** in closed loop despite its lower open-loop error (failure 7 below).
+- **`intent` is what removes the slower episodes.** With `cv_brake` as the main model, the check model is the same model, so the check is a no-op. The proactive mode then behaves exactly like round 1: −1.28 % with 61 slower pairs. With `intent` as the main model and `cv_brake` as the check, a path switch needs two different models to agree, and the slower pairs fall to 21.
+
+#### Round 2: what failed and how I fixed it
+
+1. **The first goal-directed predictor thought every passer-by was going to the bench.** It accepted any mapped goal whose direction matched the heading within 20°. The `crossing` walks run right along the bench line, so it predicted people stopping in the arm's sweep. On dev seeds 0–9 its 1.0 s error on `crossing` was 32 cm against 18 cm for `cv_brake`. The fix: a goal must lie *on* the walking line (lateral offset ≤ 6 cm + 4 % of the distance), the nearest such goal wins, and the generic "stop at the bench edge" goal applies only to people walking towards the robot. `crossing` came down to 21 cm. It is still worse than `cv_brake`, as the table shows.
+2. **The learned predictor was worse than constant velocity until I fixed its regularisation.** With ridge λ = 1e-3 (features in metres, unscaled) it averaged 7.4 / 22.5 cm against 5.5 / 20.6 cm for `cv_brake` on dev seeds. A sweep showed λ was 4 orders of magnitude too strong. With λ = 1e-7 it averages 5.1 / 19.1 cm.
+3. **An "uncertainty margin" made the proactive arm 16 % slower than plain SSM.** I had shrunk every predicted distance by 5 cm + 10 cm/s × the prediction time. I added it because one dev episode got stuck when a person stood 4 cm closer than predicted. The margin reached 20 cm at 1.5 s, the same size as `C + Z`, so every pass near a person looked blocked and the arm took detours. On the 8-seed dev run the shuttle task was +3.3 s on average, slower in 44/48 pairs. Even a fixed 3 cm still cost +0.43 s against −0.53 s without it (5-seed dev grid). The margin is now off (`pred_margin = 0`). Prediction errors are handled by the SSM layer, which is what it is for.
+4. **The first station task gave the reordering nothing to choose from.** Stations were visited in two fixed *rounds*, and the planner reordered 0 times in `approach` and `shared_bench`: with the person at a mid-sweep bench, each round still had to cross them. I changed the task to per-station operation counts with free order, and added the "exit delay" of leaving a station to the decision. Even so it reorders rarely (point above). Swapping the task for one where reordering trivially wins would have made the number look better without making the method better, so I kept it.
+5. **Blending detour corners was slower, not faster.** I implemented a C2 cubic spline through the detour waypoints, time-scaled to the joint limits, to avoid stopping at every corner. It came out *slower* than stop-and-go: the retract–swing–extend detour went from 3.57 to 3.46 s, a 3-point path from 2.31 to 2.39 s, and a straight move from 1.63 to 2.02 s. The 3 rad/s² acceleration limit binds, and the trapezoidal profile is already time-optimal per segment. I removed it rather than ship it unused.
+6. **Anticipatory speed scaling did not pay off.** On the dev grid it gave the same mean gain with more slower episodes, and the held-out ablation above confirms this. Slowing early mostly converts a protective stop into an equally long crawl. The cycle time only improves when the person leaves just in time, which the 1 s prediction cannot tell apart from them staying. It is kept as an option (`speed_caps=SPEED_SCALING_CAPS`, ROS `hri_speed_scaling:=true`) and is off by default.
+7. **Lower open-loop error did not mean better decisions.** The `learned` predictor beats `intent` in the accuracy table above, yet in closed loop it gave no gain at all: +0.08 % against −1.45 % (ablation). The decision layer needs *where the person will stand*, and averaging over futures puts the predicted person between the bench and the walkway.
+
 ### ROS 2 interface
 
-`hri_mode` parameter / launch argument: `none` (default, previous behaviour), `ssm` or `predictive`. The node subscribes to `human_pose` (`geometry_msgs/PointStamped`, the person's axis in `world`). The fake controller runs the same `HRIController` as the benchmark and publishes the speed scale on `~/ssm_scale` (`std_msgs/Float64`). A path switched around the person is re-published on `planned_trajectory`.
+`hri_mode` parameter / launch argument: `none` (default, previous behaviour), `ssm`, `predictive` or `proactive`. `hri_predictor` selects the motion model (`""` = mode default: `cv_brake` for predictive and `intent` for proactive, or `static` / `cv` / `cv_brake` / `intent` / `learned`), and `hri_speed_scaling:=true` turns on anticipatory speed scaling in proactive mode. Task reordering belongs to the offline task runner. The node executes single goals, so reordering is not exposed there. The node subscribes to `human_pose` (`geometry_msgs/PointStamped`, the person's axis in `world`). The fake controller runs the same `HRIController` as the benchmark and publishes the speed scale on `~/ssm_scale` (`std_msgs/Float64`). A path switched around the person is re-published on `planned_trajectory`.
 
 ```bash
-ros2 launch arm_motion_planning planner.launch.py hri_mode:=predictive &
+ros2 launch arm_motion_planning planner.launch.py hri_mode:=proactive hri_predictor:=intent &
 ros2 topic pub -r 30 /human_pose geometry_msgs/msg/PointStamped "{header: {frame_id: world}, point: {x: -1.0, y: 0.2}}" &
 ros2 service call /planner_node/plan_scene_goal std_srvs/srv/Trigger
 ros2 topic echo /planner_node/ssm_scale
 ```
 
-`test/test_hri_node.py` checks three things:
+`test/test_hri_node.py` checks these things:
 - A person published at the tool keeps the arm in a protective stop (scale 0, joints unchanged).
 - The arm resumes once the person leaves.
-- Predictive mode plans and executes.
+- Predictive mode plans and executes, and so does proactive mode with the learned predictor and speed scaling.
+- Invalid `hri_mode` / `hri_predictor` values are rejected before any service exists.
 
 ### Limitations
 
 - **Idealized perception.** The person is a single capsule with perfect mocap tracking at 50 Hz. There is no occlusion, no sensor noise and no limbs. A real setup needs a skeleton tracker, and `Z` would have to cover its error.
 - **Simplified robot-side SSM.** The arm's stopping is modelled by the `T_s` term, and the speed scale may drop instantly. Real robots need a stopping-distance model per pose and payload.
-- **Simple predictor.** It is constant-velocity or braking-aware. A learned or goal-directed model that knows the bench and exit locations would avoid most of the "slower" episodes.
-- **Path-only replanning.** There is no task reordering (e.g. place first while the person blocks the pick side) and no speed-profile optimisation. Both would help the crossing case.
-- **Shared-machine timing.** Replanning latency is the wall-clock time measured on a shared laptop and is charged to the cycle time, so episode results are not bit-reproducible across machines.
+- **Predictors are only as good as their prior.** The intention-aware predictor knows the cell map (benches, racks, doors); people stopping somewhere unmapped (`wander`, `hesitant`) or walking past a bench (`crossing`) are predicted no better, or worse, than constant velocity. The learned predictor is a linear model trained on *scripted* walks of the same generator; it has never seen a real person, and its lower open-loop error did not translate into better decisions.
+- **People are independent scripts.** They do not react to the robot or to each other (in `two_humans` the capsules can overlap).
+- **The decision layer is still greedy.** Task reordering looks one subtask ahead (plus the exit leg), with human-free costs for the rest; it never plans for a person *leaving*. Detours are executed with stop-at-every-waypoint timing.
+- **Shared-machine timing.** Replanning latency is the wall-clock time measured on a shared laptop and is charged to the cycle time, so episode results are not bit-reproducible across machines. The round-2 benchmark ran with load averages of 40–60 from other jobs, which inflates every planning delay of the two predictive modes (not of the SSM baseline).
 
 ## How to run
 
@@ -188,13 +294,18 @@ ros2 topic echo /planner_node/ssm_scale
 ```bash
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev,viz]"
-pytest -q                                   # 38 tests, ~5-15 s
+pytest -q                                   # 61 tests, ~15-30 s
 python scripts/evaluate.py --scenes 60      # benchmark -> results/
 python scripts/plot_results.py results/results.csv
 python scripts/make_gif.py --seeds 7 3 12   # -> media/demo.gif
 python scripts/export_urdf.py               # regenerate the ROS URDF
-python scripts/evaluate_hri.py --seeds 50   # human-in-the-workspace benchmark -> results/hri/
-python scripts/make_hri_gif.py              # -> media/hri_ssm_vs_predictive.gif
+python scripts/evaluate_hri.py --legacy --seeds 50 --first-seed 0 --out results/hri   # round 1
+python scripts/make_hri_gif.py              # -> media/hri_ssm_vs_predictive.gif (round 1)
+python scripts/train_predictor.py           # learned predictor, training seeds 1000-1299
+python scripts/evaluate_prediction.py --leave-one-out          # -> results/hri/prediction/
+python scripts/evaluate_hri.py --seeds 50 --first-seed 50 --workers 3   # round 2 -> results/hri/round2/
+python scripts/make_hri_gif.py --right proactive --task shuttle --scenario shared_bench \
+    --seed 96 --out media/hri_round2_ssm_vs_proactive.gif
 ```
 
 ```python
@@ -233,7 +344,7 @@ The ROS Python venv has no `mujoco`, so I install it into a project-local overla
 
 ```bash
 .venv/bin/pip install --target ros2_ws/.pydeps --no-deps mujoco==4.1.0 mujoco-core==4.1.0 glfw pyopengl
-source scripts/ros_env.zsh          # sources ROS + sets PYTHONPATH=src:ros2_ws/.pydeps (edit paths inside)
+source scripts/ros_env.zsh          # sources ROS + sets PYTHONPATH=src:ros2_ws/.pydeps (export ROS_SETUP / ROS_PY_BIN first)
 cd ros2_ws && colcon build --symlink-install --cmake-args -DPython3_EXECUTABLE=$(which python)
 source install/local_setup.zsh
 (cd src/arm_motion_planning && python -m pytest test)   # colcon test can't load rclpy on macOS (SIP)
@@ -250,18 +361,18 @@ zsh ../scripts/ros_smoke.zsh        # launch, call both services, echo the traje
 | `/joint_states` | `sensor_msgs/JointState` | built-in fake controller that plays back executed trajectories (drives `robot_state_publisher`/RViz) |
 | `/obstacles`, `/planned_path` | `visualization_msgs/MarkerArray`, `Marker` | scene boxes and end-effector trace |
 
-Parameters live in `config/planner.yaml`: `scene_seed`, `scene_file` (JSON from `Scene.to_json()`), `planner`, `timeout`, `sample_dt`, `publish_rate`, `frame_id` and `hri_mode` (`none` | `ssm` | `predictive`, see [the edge-case section](#ros-2-interface)). With `hri_mode` set, the node also subscribes to `human_pose` and publishes `~/ssm_scale`.
+Parameters live in `config/planner.yaml`: `scene_seed`, `scene_file` (JSON from `Scene.to_json()`), `planner`, `timeout`, `sample_dt`, `publish_rate`, `frame_id`, `hri_mode` (`none` | `ssm` | `predictive` | `proactive`), `hri_predictor` (`""` = mode default, or `static` | `cv` | `cv_brake` | `intent` | `learned`) and `hri_speed_scaling` (see [the edge-case section](#ros-2-interface)). With `hri_mode` set, the node also subscribes to `human_pose` and publishes `~/ssm_scale`.
 
 ## What is validated where
 
 | | Where it ran |
 |---|---|
-| Core library, 38 pytest tests, ruff, mypy | locally (macOS, Python 3.12) |
+| Core library, 61 pytest tests, ruff, mypy | locally (macOS, Python 3.12) |
 | Benchmark, plots, GIF | locally |
 | URDF ↔ MuJoCo FK equivalence | locally (pytest) |
 | `colcon build` of both ROS packages | locally, on a ROS 2 Jazzy **source build on macOS** |
-| ROS node tests (in-process service calls, `launch_testing` smoke test, human-aware execution: 8 tests) | locally: 8/8 passed in two consecutive runs (about 11 s each) after the human-in-the-workspace work, by running pytest directly in the sourced environment (`colcon test` itself cannot load rclpy on macOS). This also re-confirms the 5 older tests, which had hung in earlier runs on a heavily loaded machine. |
-| `ros2 launch ... hri_mode:=predictive` + `ros2 topic pub /human_pose` + service call | locally, once: the node planned the shelf goal (128 ms) and published `~/ssm_scale` |
+| ROS node tests (in-process service calls, `launch_testing` smoke test, human-aware execution: 10 tests) | locally, by running pytest directly in the sourced environment (`colcon test` itself cannot load rclpy on macOS). After round 2, run file by file: `test_planner_node.py` 4/4, `test_hri_node.py` 5/5 (10 s) and `test_launch_smoke.py` 1/1 (14 s). These include the new proactive-mode, learned-predictor and parameter-validation tests. While the laptop ran at load average 60–100 from other jobs, the same tests failed or hung. The smoke test's service call timed out at 30 s, one HRI test missed its 1 s timing window, and once FastDDS deadlocked while destroying a service. All passed as soon as the load dropped, without code changes. |
+| `ros2 launch ... hri_mode:=predictive` + `ros2 topic pub /human_pose` + service call | locally, once (round 1): the node planned the shelf goal (128 ms) and published `~/ssm_scale`. Round 2 checked `ros2 launch` with the new `hri_predictor` default: the node starts and logs its configuration. |
 | `ros2 launch` + `ros2 service call` + `ros2 topic echo` | locally, once (same caveat). `plan_scene_goal` returned `success=True` with "solved: 289 points, 136.8 ms", the node logged "6 waypoints, 8.26 rad, duration 5.75 s", and `ros2 topic echo /planned_trajectory` printed the full `JointTrajectory` (6 named joints, positions/velocities/accelerations, `time_from_start`). In the same session a `plan_to_joint_goal` call with the *old single-tree* RRT\* timed out after 10 s, one of the failures behind the bidirectional rewrite. |
 | RViz config | **not run**: rviz2 is not in the local build. It ships for users who have it. |
 | GitHub Actions (`core.yml`, `ros.yml` in `ros:jazzy` with `colcon test`), Dockerfile | **written but not yet executed**: no Docker on the dev machine and the repo has not been pushed yet. The first push will run them. |

@@ -21,7 +21,11 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("planner", default_value="rrt_connect"),
         DeclareLaunchArgument(
             "hri_mode", default_value="none",
-            description="Human-aware execution: none | ssm | predictive (needs human_pose)",
+            description="Human-aware execution: none | ssm | predictive | proactive (needs human_pose)",
+        ),
+        DeclareLaunchArgument(
+            "hri_predictor", default_value="auto",
+            description="Human motion model: auto (mode default) | static | cv | cv_brake | intent | learned",
         ),
         Node(
             package="robot_state_publisher",
@@ -39,6 +43,7 @@ def generate_launch_description() -> LaunchDescription:
                     "scene_seed": LaunchConfiguration("scene_seed"),
                     "planner": LaunchConfiguration("planner"),
                     "hri_mode": LaunchConfiguration("hri_mode"),
+                    "hri_predictor": LaunchConfiguration("hri_predictor"),
                 },
             ],
             output="screen",

@@ -90,10 +90,22 @@ def test_ssm_protective_stop_and_resume(ros):
         client.destroy_node()
 
 
-def test_predictive_mode_plans_and_executes(ros):
+def test_invalid_hri_predictor_is_rejected(ros):
+    with pytest.raises(ValueError):
+        PlannerNode(parameter_overrides=[Parameter("hri_mode", value="proactive"),
+                                         Parameter("hri_predictor", value="oracle")])
+
+
+@pytest.mark.parametrize("mode,predictor", [("predictive", ""), ("proactive", "learned")])
+def test_predictive_mode_plans_and_executes(ros, mode, predictor):
     node = PlannerNode(parameter_overrides=[Parameter("scene_seed", value=3),
-                                            Parameter("hri_mode", value="predictive")])
-    client = rclpy.create_node("hri_test_client_pred")
+                                            Parameter("hri_mode", value=mode),
+                                            Parameter("hri_predictor", value=predictor),
+                                            Parameter("hri_speed_scaling", value=bool(predictor))])
+    if predictor:
+        assert node.hri.tracker.predictor == predictor
+        assert len(node.hri.cfg.speed_caps) > 1
+    client = rclpy.create_node(f"hri_test_client_{mode}")
     executor = _spin([node, client])
     try:
         pub = client.create_publisher(PointStamped, "human_pose", 10)

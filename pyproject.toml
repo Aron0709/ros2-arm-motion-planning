@@ -19,7 +19,12 @@ viz = ["matplotlib>=3.8", "imageio>=2.34", "pillow>=10"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-arm_planner = ["assets/universal_robots_ur5e/*", "assets/universal_robots_ur5e/assets/*", "py.typed"]
+arm_planner = [
+    "assets/universal_robots_ur5e/*",
+    "assets/universal_robots_ur5e/assets/*",
+    "data/*.npz",
+    "py.typed",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Side-by-side MuJoCo GIF: SSM stop-and-go (left) vs prediction-aware replanning (right).
+"""Side-by-side MuJoCo GIF: SSM stop-and-go (left) vs a human-aware mode (right).
 
-Both panels replay the same scripted human (yellow capsule) and the same task.
-Blue translucent capsules are the predicted occupancy the right-hand planner
-avoids; the human turns red while the SSM layer holds the arm in a protective stop.
+Both panels replay the same scripted people (yellow capsules) and the same task.
+Blue translucent capsules are the predicted occupancy the right-hand controller
+uses; a person turns red while the SSM layer holds the arm in a protective stop.
+
+    python scripts/make_hri_gif.py                                   # round 1 GIF
+    python scripts/make_hri_gif.py --right proactive --task stations \
+        --scenario shared_bench --seed 57 --out media/hri_round2_ssm_vs_proactive.gif
 """
 
 from __future__ import annotations
@@ -15,7 +19,14 @@ import mujoco
 import numpy as np
 from PIL import Image, ImageDraw
 
-from arm_planner.hri import HUMAN_HALF_HEIGHT, HUMAN_RADIUS, EpisodeResult, run_episode
+from arm_planner.hri import (
+    HUMAN_HALF_HEIGHT,
+    HUMAN_RADIUS,
+    STATIONS,
+    EpisodeResult,
+    HRIWorld,
+    run_episode,
+)
 
 STATUS = {
     0: "moving",
@@ -23,6 +34,7 @@ STATUS = {
     2: "PROTECTIVE STOP",
     3: "replan: braking",
     4: "pick/place",
+    5: "anticipating: slowed early",
 }
 STATUS_RGB = {
     0: (120, 220, 120),
@@ -30,6 +42,7 @@ STATUS_RGB = {
     2: (255, 70, 70),
     3: (110, 170, 255),
     4: (200, 200, 200),
+    5: (190, 140, 255),
 }
 
 
@@ -63,7 +76,12 @@ def sphere(scn: mujoco.MjvScene, p: np.ndarray, rgba: list[float], r: float) -> 
 
 
 def render_panel(
-    res: EpisodeResult, label: str, times: np.ndarray, size: tuple[int, int], az: float
+    res: EpisodeResult,
+    label: str,
+    times: np.ndarray,
+    size: tuple[int, int],
+    az: float,
+    marks: list[np.ndarray] | None = None,
 ) -> list[np.ndarray]:
     from arm_planner.model import base_spec
 
@@ -101,12 +119,16 @@ def render_panel(
         renderer.update_scene(d, cam)
         scn = renderer.scene
         human_rgba = [0.95, 0.25, 0.2, 1.0] if st == 2 and not done else [0.95, 0.75, 0.2, 1.0]
-        capsule(scn, log["human"][i], human_rgba, HUMAN_RADIUS)
+        for hp in log["humans"][i]:
+            capsule(scn, hp, human_rgba, HUMAN_RADIUS)
+        for mk in marks or []:
+            sphere(scn, mk, [0.9, 0.9, 0.9, 0.8], 0.025)
         for p in ee[max(i - 100, 0) : i + 1 : 4]:  # flange trail, last 2 s
             sphere(scn, p, [0.2, 0.9, 0.4, 0.9], 0.012)
         if not done:
             for p in log["pred"][i][1:]:
-                if p[2] > -1.0 and np.linalg.norm(p - log["human"][i]) > 0.05:
+                near = np.min(np.linalg.norm(log["humans"][i] - p, axis=1))
+                if p[2] > -1.0 and near > 0.05:
                     capsule(scn, p, [0.3, 0.6, 1.0, 0.18], HUMAN_RADIUS)
         img = Image.fromarray(renderer.render())
         dr = ImageDraw.Draw(img)
@@ -134,22 +156,31 @@ def main() -> None:
     ap.add_argument("--width", type=int, default=420)
     ap.add_argument("--height", type=int, default=330)
     ap.add_argument("--azimuth", type=float, default=150.0)
+    ap.add_argument("--task", default="shuttle")
+    ap.add_argument("--right", default="predictive")
     ap.add_argument("--out", type=Path, default=Path("media/hri_ssm_vs_predictive.gif"))
     a = ap.parse_args()
     runs = {
-        mode: run_episode(mode, a.scenario, a.seed, record=True) for mode in ("ssm", "predictive")
+        mode: run_episode(mode, a.scenario, a.seed, record=True, task=a.task)
+        for mode in ("ssm", a.right)
     }
     for mode, r in runs.items():
         print(mode, r.row())
     t_end = max(r.cycle_time for r in runs.values()) + 1.0
     times = np.arange(0.0, t_end, a.speedup / a.fps)
     size = (a.width, a.height)
+    marks = None
+    if a.task == "stations":
+        chk = HRIWorld(n_pred=1).checker
+        marks = [chk.ee_position(q) for q in STATIONS]
     left = render_panel(
-        runs["ssm"], "BASELINE: ISO/TS 15066 SSM stop-and-go", times, size, a.azimuth
+        runs["ssm"], "BASELINE: ISO/TS 15066 SSM stop-and-go", times, size, a.azimuth, marks
     )
-    right = render_panel(
-        runs["predictive"], "PREDICTION-AWARE replanning (+ same SSM layer)", times, size, a.azimuth
-    )
+    labels = {
+        "predictive": "PREDICTION-AWARE replanning (+ same SSM layer)",
+        "proactive": "PROACTIVE: intent prediction + gated replanning",
+    }
+    right = render_panel(runs[a.right], labels[a.right], times, size, a.azimuth, marks)
     gap = np.full((a.height, 4, 3), 255, dtype=np.uint8)
     frames = [np.concatenate([lf, gap, rf], axis=1) for lf, rf in zip(left, right)]
     a.out.parent.mkdir(parents=True, exist_ok=True)
