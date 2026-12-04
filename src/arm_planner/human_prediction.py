@@ -215,7 +215,7 @@ def training_samples(
             continue
         tf = t + HIST_STEP * np.arange(1, PRED_LEN + 1, dtype=np.float64)
         fut = np.stack([np.interp(tf, times, xy[:, 0]), np.interp(tf, times, xy[:, 1])], axis=1)
-        feats.append(features(history_at(times, xy, t), p))
+        feats.append(features(history_at(times, xy, float(t)), p))
         targets.append(((fut - p) @ _polar_frame(p).T).ravel())
     n = 2 * HIST_LEN + 2 + 3 * len(_RBF_CENTERS) + 2
     if not feats:
